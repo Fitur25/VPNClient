@@ -3,15 +3,97 @@ on:
   push:
   workflow_dispatch:
 
+env:
+  SINGBOX_TAG: v1.13.13
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
+      - name: Restore libbox cache
+        id: libbox
+        uses: actions/cache/restore@v4
+        with:
+          path: app/libs/libbox.aar
+          key: libbox-${{ env.SINGBOX_TAG }}-1
+
+      - name: Checkout sing-box
+        if: steps.libbox.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: SagerNet/sing-box
+          ref: ${{ env.SINGBOX_TAG }}
+          path: sing-box
+          fetch-depth: 0
+
+      - name: Setup Go
+        if: steps.libbox.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sing-box/go.mod
+          cache: false
+
+      - name: Build libbox.aar
+        if: steps.libbox.outputs.cache-hit != 'true'
+        working-directory: sing-box
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;28.0.13004108"
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          export ANDROID_NDK_HOME="$SDK/ndk/28.0.13004108"
+          export NDK_HOME="$ANDROID_NDK_HOME"
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          make lib_install
+          make lib_android
+          mkdir -p "$GITHUB_WORKSPACE/app/libs"
+          cp libbox.aar "$GITHUB_WORKSPACE/app/libs/libbox.aar"
+
+      - name: Save libbox cache
+        if: steps.libbox.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/libs/libbox.aar
+          key: libbox-${{ env.SINGBOX_TAG }}-1
+
+      - name: Dump libbox API to summary
+        run: |
+          mkdir -p /tmp/lb && cd /tmp/lb
+          unzip -q -o "$GITHUB_WORKSPACE/app/libs/libbox.aar" classes.jar
+          {
+            echo '## libbox classes'
+            echo '```'
+            unzip -Z1 classes.jar | grep '^io/nekohasekai/libbox/' | sed 's#io/nekohasekai/libbox/##; s#\.class$##' | tr '\n' ' ' || true
+            echo
+            echo '```'
+            echo '## libbox API'
+            echo '```'
+            javap -public -classpath classes.jar \
+              io.nekohasekai.libbox.PlatformInterface \
+              io.nekohasekai.libbox.TunOptions \
+              io.nekohasekai.libbox.CommandServer \
+              io.nekohasekai.libbox.CommandServerHandler \
+              io.nekohasekai.libbox.SetupOptions \
+              io.nekohasekai.libbox.OverrideOptions \
+              io.nekohasekai.libbox.RoutePrefix \
+              io.nekohasekai.libbox.RoutePrefixIterator \
+              io.nekohasekai.libbox.StringIterator \
+              io.nekohasekai.libbox.NetworkInterface \
+              io.nekohasekai.libbox.NetworkInterfaceIterator \
+              io.nekohasekai.libbox.InterfaceUpdateListener \
+              io.nekohasekai.libbox.Libbox 2>&1 | grep -v '^Compiled from' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
