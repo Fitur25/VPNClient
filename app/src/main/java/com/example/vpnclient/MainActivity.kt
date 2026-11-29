@@ -17,7 +17,12 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
                 var text by remember { mutableStateOf("") }
                 var result by remember { mutableStateOf("") }
-                Column(Modifier.fillMaxSize().padding(24.dp).statusBarsPadding()) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(24.dp)
+                ) {
                     Text("VPN Client", style = MaterialTheme.typography.headlineMedium)
                     Spacer(Modifier.height(16.dp))
                     OutlinedTextField(
@@ -30,7 +35,9 @@ class MainActivity : ComponentActivity() {
                     Button(onClick = {
                         val list = LinkParser.parseMany(text)
                         result = if (list.isEmpty()) "Не распознано"
-                        else list.joinToString("\n") { "${it.protocol}: ${it.name} (${it.server}:${it.port})" }
+                        else list.joinToString("\n") {
+                            "${it.protocol}: ${it.name} (${it.server}:${it.port})"
+                        }
                     }) { Text("Импорт") }
                     Spacer(Modifier.height(12.dp))
                     Text(result)
@@ -38,4 +45,4 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-}2
+}
