@@ -208,7 +208,10 @@ fun App(store: Store) {
                 color = Color.White,
                 fontSize = 34.sp,
                 fontWeight = FontWeight.Black,
-                letterSpacing = 6.sp
+                letterSpacing = 6.sp,
+                modifier = Modifier.clickable {
+                    context.startActivity(Intent(context, LogActivity::class.java))
+                }
             )
             Text(
                 current?.name ?: "Сервер не выбран",
