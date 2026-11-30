@@ -51,6 +51,15 @@ class FtrVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var netListener: InterfaceUpdateListener? = null
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
 
+    // ---------- журнал ----------
+
+    private fun applog(msg: String) {
+        try {
+            File(filesDir, "box.log").appendText("[app] $msg\n")
+        } catch (_: Exception) {
+        }
+    }
+
     // ---------- жизненный цикл ----------
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -107,13 +116,29 @@ class FtrVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         try {
             stopCoreInternal()
             ensureSetup()
+
+            val logFile = File(filesDir, "box.log")
+            logFile.delete()
+            applog("start")
+
+            val json = org.json.JSONObject(config)
+            json.put(
+                "log",
+                org.json.JSONObject()
+                    .put("level", "info")
+                    .put("output", logFile.path)
+                    .put("timestamp", true)
+            )
+
             val server = Libbox.newCommandServer(this, this)
             commandServer = server
             server.start()
-            server.startOrReloadService(config, OverrideOptions())
+            server.startOrReloadService(json.toString(), OverrideOptions())
+            applog("core started")
             VpnState.status.value = VpnState.Status.Connected
         } catch (e: Throwable) {
             Log.e(TAG, "start failed", e)
+            applog("ERROR: $e")
             stopCoreInternal()
             VpnState.error.value = e.message ?: e.toString()
             VpnState.status.value = VpnState.Status.Disconnected
@@ -158,6 +183,7 @@ class FtrVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     override fun openTun(options: TunOptions): Int {
+        applog("openTun mtu=${options.getMTU()} autoRoute=${options.getAutoRoute()}")
         if (prepare(this) != null) throw Exception("android: нет разрешения на VPN")
 
         val builder = Builder()
@@ -205,6 +231,7 @@ class FtrVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
         val pfd = builder.establish()
             ?: throw Exception("android: VPN не подготовлен или отозван")
+        applog("tun established")
         return pfd.detachFd()
     }
 
@@ -260,17 +287,20 @@ class FtrVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
 
         override fun onLost(network: Network) {
+            applog("default network lost")
             netListener?.updateDefaultInterface("", -1, false, false)
         }
     }
 
     private fun notifyDefault(network: Network) {
         try {
+            val caps = connectivity.getNetworkCapabilities(network) ?: return
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
             val lp = connectivity.getLinkProperties(network) ?: return
             val name = lp.interfaceName ?: return
             val index = java.net.NetworkInterface.getByName(name)?.index ?: return
-            val caps = connectivity.getNetworkCapabilities(network)
-            val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+            val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            applog("default interface: $name")
             netListener?.updateDefaultInterface(name, index, metered, false)
         } catch (e: Exception) {
             Log.w(TAG, "notifyDefault", e)
@@ -281,8 +311,21 @@ class FtrVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         netListener = listener
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         connectivity.requestNetwork(request, netCallback)
+        try {
+            val candidates = listOfNotNull(connectivity.activeNetwork) + connectivity.allNetworks.toList()
+            val initial = candidates.firstOrNull { n ->
+                val c = connectivity.getNetworkCapabilities(n)
+                c != null &&
+                    c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            }
+            if (initial != null) notifyDefault(initial) else applog("no initial network")
+        } catch (e: Exception) {
+            Log.w(TAG, "initial network", e)
+        }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
