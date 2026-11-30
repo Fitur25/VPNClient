@@ -1,10 +1,15 @@
 package com.example.vpnclient
 
+import android.app.Activity
+import android.content.Intent
+import android.net.VpnService
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,8 +25,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,6 +42,9 @@ import com.example.vpnclient.parser.SubscriptionFetcher
 import com.example.vpnclient.ui.Glass
 import com.example.vpnclient.ui.GlassBackground
 import com.example.vpnclient.ui.Orb
+import com.example.vpnclient.vpn.ConfigBuilder
+import com.example.vpnclient.vpn.FtrVpnService
+import com.example.vpnclient.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,13 +88,54 @@ fun App(store: Store) {
     var subUrl by remember { mutableStateOf(store.subUrl) }
     val scope = rememberCoroutineScope()
 
+    val context = LocalContext.current
+    val vpnStatus by VpnState.status.collectAsState()
+    val vpnError by VpnState.error.collectAsState()
+
     fun persist() {
         store.saveRaws(profiles.map { it.raw })
         store.selected = selected
     }
 
+    fun startVpn() {
+        val p = profiles.getOrNull(selected)
+        if (p == null) {
+            status = "Сначала добавь сервер"
+            return
+        }
+        val cfg = try {
+            ConfigBuilder.build(p)
+        } catch (e: Exception) {
+            status = "Ошибка конфига: ${e.message}"
+            return
+        }
+        val i = Intent(context, FtrVpnService::class.java)
+            .setAction(FtrVpnService.ACTION_START)
+            .putExtra(FtrVpnService.EXTRA_CONFIG, cfg)
+        context.startService(i)
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { r ->
+        if (r.resultCode == Activity.RESULT_OK) startVpn()
+        else status = "Разрешение на VPN не выдано"
+    }
+
+    fun toggle() {
+        if (vpnStatus != VpnState.Status.Disconnected) {
+            context.startService(
+                Intent(context, FtrVpnService::class.java).setAction(FtrVpnService.ACTION_STOP)
+            )
+            return
+        }
+        val prep = VpnService.prepare(context)
+        if (prep != null) permLauncher.launch(prep) else startVpn()
+    }
+
     fun fetchSub(url: String) {
         loading = true
+        VpnState.error.value = ""
         status = "Загрузка…"
         scope.launch {
             try {
@@ -111,6 +162,7 @@ fun App(store: Store) {
     fun add() {
         val s = input.trim()
         if (s.isEmpty()) return
+        VpnState.error.value = ""
         if (s.startsWith("http://") || s.startsWith("https://")) {
             fetchSub(s)
         } else {
@@ -133,6 +185,13 @@ fun App(store: Store) {
     }
 
     val current = profiles.getOrNull(selected)
+    val connected = vpnStatus == VpnState.Status.Connected
+    val statusLine = when {
+        vpnStatus == VpnState.Status.Connecting -> "Подключение…"
+        connected -> "Подключено"
+        vpnError.isNotEmpty() -> "Ошибка: $vpnError"
+        else -> status
+    }
 
     GlassBackground {
         Column(
@@ -159,15 +218,26 @@ fun App(store: Store) {
                 overflow = TextOverflow.Ellipsis
             )
 
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Orb(onClick = {
-                    status = "Подключение добавим следующим шагом (ядро VPN)"
-                })
+            Box(
+                Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (connected) {
+                    Box(
+                        Modifier
+                            .size(270.dp)
+                            .background(
+                                Brush.radialGradient(listOf(Color(0x667CFFB2), Color.Transparent)),
+                                CircleShape
+                            )
+                    )
+                }
+                Orb(onClick = { toggle() })
             }
-            if (status.isNotEmpty()) {
+            if (statusLine.isNotEmpty()) {
                 Text(
-                    status,
-                    color = Color.White.copy(0.7f),
+                    statusLine,
+                    color = if (connected) Color(0xFF7CFFB2) else Color.White.copy(0.7f),
                     fontSize = 13.sp,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 )
@@ -214,6 +284,7 @@ fun App(store: Store) {
                         onClick = {
                             selected = i
                             persist()
+                            if (vpnStatus != VpnState.Status.Disconnected) startVpn()
                         }
                     ) {
                         Row(
